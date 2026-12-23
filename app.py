@@ -1,177 +1,131 @@
+import math
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 import yfinance as yf
-import pandas as pd
-import numpy as np
 
-st.set_page_config(page_title="Trading Dashboard", layout="wide")
-st.title("📈 MACD + 200-Day + Support/Resistance + Fibonacci Trading Dashboard")
+st.set_page_config(page_title="Growth Radar", page_icon="📈", layout="wide")
+st.markdown("""<style>.block-container{padding-top:1.4rem;max-width:1450px}h1{letter-spacing:-1px}div[data-testid='stMetric']{border:1px solid #a0a0a044;border-radius:12px;padding:12px}</style>""",unsafe_allow_html=True)
+DEFAULT = ["MU","AMD","GEV","META","AMZN","GOOGL","LLY","ENB.TO","RY.TO","QQQ"]
 
-# ─────────────────────────────────────────────
-# Load tickers
-# ─────────────────────────────────────────────
-file_path = "Tickers.txt"
+def number(v):
+    try:
+        n=float(v)
+        return n if math.isfinite(n) else None
+    except (ValueError,TypeError): return None
 
-try:
-    with open(file_path, "r") as f:
-        tickers = [line.strip().upper() for line in f if line.strip()]
-except Exception as e:
-    st.error(f"Tickers.txt not found or unreadable: {e}")
-    st.stop()
+def percent(v):
+    n=number(v)
+    return f"{n*100:+.1f}%" if n is not None else "N/A"
 
-if len(tickers) == 0:
-    st.error("Tickers.txt is empty — add tickers (one per line).")
-    st.stop()
+def money(v):
+    n=number(v)
+    return f"{n:,.2f}" if n is not None else "N/A"
 
-st.sidebar.header("Loaded Tickers")
-st.sidebar.write(tickers)
+@st.cache_data(ttl=900,show_spinner=False)
+def prices(symbol):
+    data=yf.download(symbol,period="2y",interval="1d",auto_adjust=True,progress=False,threads=False,multi_level_index=False)
+    if data is None or data.empty: raise ValueError("No price history returned")
+    if isinstance(data.columns,pd.MultiIndex): data.columns=data.columns.get_level_values(0)
+    cols=["Open","High","Low","Close","Volume"]
+    data=data[cols].apply(pd.to_numeric,errors="coerce").dropna(subset=["Close","High","Low"])
+    if len(data)<35: raise ValueError("Insufficient history")
+    return data
 
-# ─────────────────────────────────────────────
-# Indicator functions
-# ─────────────────────────────────────────────
+@st.cache_data(ttl=21600,show_spinner=False)
+def fundamentals(symbol):
+    try:
+        d=yf.Ticker(symbol).info or {}
+        return {k:d.get(k) for k in ("shortName","quoteType","currency","revenueGrowth","earningsGrowth","profitMargins","returnOnEquity","trailingPE","forwardPE","pegRatio","marketCap")}
+    except Exception: return {}
 
-def macd(df):
-    df["EMA12"] = df["Close"].ewm(span=12).mean()
-    df["EMA26"] = df["Close"].ewm(span=26).mean()
-    df["MACD"] = df["EMA12"] - df["EMA26"]
-    df["Signal"] = df["MACD"].ewm(span=9).mean()
-    df["Hist"] = df["MACD"] - df["Signal"]
-    return df
+def indicators(df):
+    d=df.copy(); c=d["Close"]
+    d["SMA50"]=c.rolling(50,min_periods=50).mean()
+    d["SMA200"]=c.rolling(200,min_periods=200).mean()
+    delta=c.diff(); up=delta.clip(lower=0).ewm(alpha=1/14,adjust=False,min_periods=14).mean(); down=(-delta.clip(upper=0)).ewm(alpha=1/14,adjust=False,min_periods=14).mean()
+    rs=up/down.replace(0,float('nan'))
+    d["RSI"]=100-100/(1+rs)
+    e12=c.ewm(span=12,adjust=False).mean(); e26=c.ewm(span=26,adjust=False).mean()
+    d["MACD"]=e12-e26; d["MACD_signal"]=d["MACD"].ewm(span=9,adjust=False).mean()
+    return d
 
-def trend_filter(df):
-    df["SMA200"] = df["Close"].rolling(200).mean()
-    df["Trend"] = np.where(df["Close"] > df["SMA200"], "Bull", "Bear")
-    return df
+def fib_levels(d):
+    recent=d.tail(120); hi=float(recent["High"].max()); lo=float(recent["Low"].min())
+    return {"23.6%":hi-.236*(hi-lo),"38.2%":hi-.382*(hi-lo),"50%":hi-.5*(hi-lo),"61.8%":hi-.618*(hi-lo)}
 
-def pivots(df, left=5, right=5):
-    df["Support"] = df["Low"].shift(left).rolling(left + right + 1).min()
-    df["Resistance"] = df["High"].shift(left).rolling(left + right + 1).max()
-    return df
+def evaluate(symbol,d,info):
+    last=d.iloc[-1]; close=float(last["Close"]); prev=float(d["Close"].iloc[-2]); rsi=number(last["RSI"])
+    is_etf=symbol=="QQQ" or str(info.get("quoteType") or "").upper()=="ETF"
+    # Each component is either fully scored or unavailable; no missing field is treated as zero.
+    parts={}
+    if not is_etf:
+        for label,key,weight,threshold in [("Revenue growth","revenueGrowth",20,.15),("Earnings growth","earningsGrowth",20,.15),("Profit margin","profitMargins",15,.15)]:
+            v=number(info.get(key)); parts[label]=(weight*max(0,min(v/threshold,1)),weight) if v is not None else None
+        pe=number(info.get("forwardPE")) or number(info.get("trailingPE"))
+        parts["Valuation"]=(15 if 0<pe<=25 else 8 if 25<pe<=40 else 0,15) if pe is not None else None
+    sma50=number(last["SMA50"]); sma200=number(last["SMA200"])
+    parts["Trend"]=(10 if sma50 is not None and sma200 is not None and close>sma50>sma200 else 5 if sma50 is not None and close>sma50 else 0,10) if sma200 is not None else None
+    parts["RSI"]=(10 if 40<=rsi<=65 else 5 if 30<=rsi<=75 else 0,10) if rsi is not None else None
+    levels=fib_levels(d); near=min(abs(close-x)/close for x in levels.values())
+    parts["Fibonacci proximity"]=(10 if near<=.03 else 5 if near<=.07 else 0,10)
+    available=[v for v in parts.values() if v is not None]
+    earned=sum(v[0] for v in available); possible=sum(v[1] for v in available)
+    score=round(earned/possible*100) if possible else None
+    return {"Ticker":symbol,"Type":"ETF" if is_etf else "Stock","Currency":info.get("currency") or ("CAD" if symbol.endswith(".TO") else "USD"),"Price":round(close,2),"1D %":round((close/prev-1)*100,2) if prev else None,"Score /100":score,"Coverage %":round(possible/(30 if is_etf else 100)*100),"RSI":round(rsi,1) if rsi is not None else None,"Revenue growth":percent(info.get("revenueGrowth")) if not is_etf else "ETF","Earnings growth":percent(info.get("earningsGrowth")) if not is_etf else "ETF","SMA50":sma50,"SMA200":sma200,"parts":parts,"fib":levels}
 
-def generate_signals(df):
-    df["TouchSupport"] = df["Low"] <= df["Support"]
-    df["TouchResistance"] = df["High"] >= df["Resistance"]
+st.title("Growth Radar  |  Investing Dashboard")
+st.caption("Research watchlist • End-of-day / delayed Yahoo Finance data • Scores are experimental, not trade recommendations")
+with st.sidebar:
+    st.header("Watchlist")
+    symbols_text=st.text_area("Symbols (one per line)","\n".join(DEFAULT),height=240)
+    symbols=list(dict.fromkeys(s.strip().upper() for s in symbols_text.splitlines() if s.strip() and not s.lstrip().startswith("#")))[:25]
+    if st.button("Refresh market data"):
+        prices.clear(); fundamentals.clear(); st.rerun()
+    st.caption("Up to 25 symbols. Missing fundamentals remain unscored, not zero. Scores normalize available inputs.")
+if not symbols: st.warning("Enter at least one symbol."); st.stop()
+rows=[]; histories={}; errors={}
+with st.spinner("Loading market data and fundamentals..."):
+    for sym in symbols:
+        try:
+            d=indicators(prices(sym)); info=fundamentals(sym)
+            histories[sym]=d; rows.append(evaluate(sym,d,info))
+        except Exception as e: errors[sym]=str(e)
+if errors: st.warning("Unavailable: "+"; ".join(f"{s}: {msg}" for s,msg in errors.items()))
+if not rows: st.error("No market data available. Try refreshing later."); st.stop()
+ranked=sorted(rows,key=lambda r:r["Score /100"] if r["Score /100"] is not None else -1,reverse=True)
+c1,c2,c3,c4=st.columns(4)
+c1.metric("Tracked",len(rows)); c2.metric("Top research score",f"{ranked[0]['Score /100']}/100" if ranked[0]['Score /100'] is not None else "N/A"); c3.metric("Positive today",sum((r["1D %"] or 0)>0 for r in rows)); c4.metric("Data errors",len(errors))
+tab1,tab2,tab3=st.tabs(["📊 Growth Screener","📈 Stock Analysis","ℹ️ Scoring Method"])
+with tab1:
+    st.subheader("Ranked watchlist")
+    st.caption("Scores across stocks and QQQ are not directly comparable: ETFs use technical inputs only. CAD and USD prices are not converted.")
+    table=pd.DataFrame([{k:v for k,v in r.items() if k in ["Ticker","Type","Currency","Price","1D %","Score /100","Coverage %","RSI","Revenue growth","Earnings growth"]} for r in ranked])
+    st.dataframe(table,hide_index=True,width="stretch")
+    st.download_button("Download screener CSV",table.to_csv(index=False),"growth_screener.csv","text/csv")
+with tab2:
+    chosen=st.selectbox("Analyze stock",[r["Ticker"] for r in ranked]); r=next(x for x in rows if x["Ticker"]==chosen); d=histories[chosen]
+    a,b,c,dcol=st.columns(4)
+    a.metric(f"Price ({r['Currency']})",money(r["Price"]),f"{r['1D %']:+.2f}%" if r["1D %"] is not None else None)
+    b.metric("Growth score",f"{r['Score /100']}/100" if r["Score /100"] is not None else "N/A")
+    c.metric("RSI (14)",r["RSI"] if r["RSI"] is not None else "N/A")
+    dcol.metric("Data coverage",f"{r['Coverage %']}%")
+    fig=make_subplots(rows=2,cols=1,shared_xaxes=True,row_heights=[.75,.25],vertical_spacing=.06)
+    fig.add_trace(go.Candlestick(x=d.index,open=d["Open"],high=d["High"],low=d["Low"],close=d["Close"],name="Price"),row=1,col=1)
+    for key,color in [("SMA50","#3b82f6"),("SMA200","#d97706")]: fig.add_trace(go.Scatter(x=d.index,y=d[key],name=key,line=dict(color=color,width=2)),row=1,col=1)
+    for name,level in r["fib"].items(): fig.add_hline(y=level,line_dash="dot",line_color="#999999",opacity=.35,annotation_text=name,row=1,col=1)
+    fig.add_trace(go.Scatter(x=d.index,y=d["RSI"],name="RSI",line=dict(color="#16a34a")),row=2,col=1)
+    fig.add_hline(y=70,line_dash="dash",line_color="#dc2626",row=2,col=1);fig.add_hline(y=30,line_dash="dash",line_color="#16a34a",row=2,col=1)
+    fig.update_layout(height=600,xaxis_rangeslider_visible=False,margin=dict(l=10,r=10,t=25,b=10))
+    st.plotly_chart(fig,width="stretch")
+    st.subheader("Score breakdown")
+    breakdown=pd.DataFrame([{"Component":k,"Points":round(v[0],1) if v else None,"Max":v[1] if v else None,"Status":"Available" if v else "Unavailable"} for k,v in r["parts"].items()])
+    st.dataframe(breakdown,hide_index=True,width="stretch")
+with tab3:
+    st.markdown("""**Experimental scoring rules** (not backtested): revenue growth 20, earnings growth 20, profit margin 15, valuation 15, price trend 10, RSI 10, Fibonacci proximity 10. Positive growth is rewarded up to 15%; profitability up to 15%; valuation uses forward or trailing P/E. ETF QQQ is evaluated only on trend, RSI and Fibonacci (30 possible points). Missing metrics are excluded from the denominator and shown as coverage. Lower coverage means less confidence.
 
-    df["BullMACD"] = (df["MACD"] > df["Signal"]) & (df["Hist"] > 0)
-    df["BearMACD"] = (df["MACD"] < df["Signal"]) & (df["Hist"] < 0)
+**Important limitations:** No forward-looking return prediction. Fibonacci proximity is not proof of support. RSI and moving averages can lag. yfinance fundamental fields may be missing or stale. 200-day averages use a two-year price history. Historical OHLC prices are adjusted for corporate actions; displayed values may differ from raw exchange quotes. Currency is not converted. Check all figures with your broker before acting.
 
-    df["BUY"] = (df["Trend"] == "Bull") & df["TouchSupport"] & df["BullMACD"]
-    df["SELL"] = (df["Trend"] == "Bear") & df["TouchResistance"] & df["BearMACD"]
-
-    return df
-
-def fibonacci_levels(df, lookback=60):
-    if len(df) < lookback:
-        lookback = len(df)
-
-    swing_high = df["High"].rolling(lookback).max().iloc[-1]
-    swing_low = df["Low"].rolling(lookback).min().iloc[-1]
-    diff = swing_high - swing_low
-
-    levels = {
-        "0% (Low)": swing_low,
-        "23.6%": swing_high - 0.236 * diff,
-        "38.2%": swing_high - 0.382 * diff,
-        "50%": swing_high - 0.5 * diff,
-        "61.8%": swing_high - 0.618 * diff,
-        "78.6%": swing_high - 0.786 * diff,
-        "100% (High)": swing_high
-    }
-    return levels
-
-# ─────────────────────────────────────────────
-# Main dashboard logic
-# ─────────────────────────────────────────────
-
-results = []
-bad_tickers = []
-
-for ticker in tickers:
-    st.write(f"🔄 Downloading: {ticker}")
-
-    df = yf.download(ticker, period="1y")
-
-    # 1. Empty DataFrame
-    if df.empty:
-        st.error(f"{ticker}: ❌ EMPTY DATAFRAME")
-        bad_tickers.append((ticker, "Empty DataFrame"))
-        continue
-
-    # 2. Flatten MultiIndex columns
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-
-    # 3. Required columns
-    required_cols = {"Close", "High", "Low"}
-    if not required_cols.issubset(df.columns):
-        st.error(f"{ticker}: ❌ Missing OHLC columns")
-        bad_tickers.append((ticker, "Missing OHLC"))
-        continue
-
-    # 4. Convert OHLC columns to numeric (THIS FIXES YOUR CRASH)
-    for col in required_cols:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    # 5. Drop rows that failed conversion
-    df = df.dropna(subset=["Close", "High", "Low"])
-
-    if df.empty:
-        st.error(f"{ticker}: ❌ All OHLC values became NaN after conversion")
-        bad_tickers.append((ticker, "Non-numeric OHLC"))
-        continue
-
-    # 6. Must have at least 2 rows to compute EMA
-    if len(df) < 2:
-        st.error(f"{ticker}: ❌ Not enough data to compute indicators")
-        bad_tickers.append((ticker, "Too few rows"))
-        continue
-
-    # Indicators
-    df = macd(df)
-    df = trend_filter(df)
-    df = pivots(df)
-    df = generate_signals(df)
-    fib = fibonacci_levels(df)
-    last = df.iloc[-1]
-
-    results.append({
-        "Ticker": ticker,
-        "Price": round(last["Close"], 2),
-        "Trend": last["Trend"],
-        "MACD": round(last["MACD"], 3),
-        "Signal": round(last["Signal"], 3),
-        "Hist": round(last["Hist"], 3),
-        "BUY": bool(last["BUY"]),
-        "SELL": bool(last["SELL"]),
-        "Fib 38.2%": round(fib["38.2%"], 2),
-        "Fib 50%": round(fib["50%"], 2),
-        "Fib 61.8%": round(fib["61.8%"], 2)
-    })
-
-# ─────────────────────────────────────────────
-# Display results
-# ─────────────────────────────────────────────
-
-st.subheader("🚨 Bad Tickers Summary")
-if len(bad_tickers) == 0:
-    st.success("All tickers passed health check!")
-else:
-    for t, reason in bad_tickers:
-        st.error(f"{t}: {reason}")
-
-st.subheader("📊 Trading Signals")
-if len(results) == 0:
-    st.error("No valid tickers returned data. Check Tickers.txt and health check above.")
-else:
-    st.dataframe(pd.DataFrame(results))
-
-st.subheader("📐 Fibonacci Retracement Levels")
-for row in results:
-    ticker = row["Ticker"]
-    st.write(f"### {ticker}")
-    df = yf.download(ticker, period="1y")
-    if df.empty:
-        continue
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-    fib = fibonacci_levels(df)
-    st.table(pd.DataFrame.from_dict(fib, orient="index", columns=["Price"]))
+**Next:** Backtest the rules with point-in-time data and compare with QQQ as a benchmark before interpreting rankings as evidence of an edge.
+""")
