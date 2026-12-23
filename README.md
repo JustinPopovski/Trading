@@ -1,10 +1,9 @@
-# Growth Radar V2
+# Growth Radar V2.3
 
-Run locally:
+Install: `python -m pip install -r requirements.txt`
 
-```bash
-python -m pip install -r requirements.txt
-streamlit run app.py
-```
+Run: `streamlit run app.py`
 
-For Streamlit Community Cloud, upload app.py and requirements.txt to a GitHub repository, then deploy app.py. No API keys needed. The dashboard uses Yahoo Finance through yfinance; data availability is not guaranteed. This is a research tool, not investment advice.
+Backtest tab: single-symbol technical rules, next-open fills, per-side costs, comparison with same-ticker buy-and-hold. Requires `backtest.py` alongside `app.py`. Historical Growth Scores are **not** backtested.
+
+Data from yfinance may be missing or blocked. Research only, not investment advice.

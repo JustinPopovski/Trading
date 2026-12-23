@@ -4,6 +4,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 import yfinance as yf
+from backtest import simulate
 
 st.set_page_config(page_title="Growth Radar", page_icon="📈", layout="wide")
 st.markdown("""<style>.block-container{padding-top:1.4rem;max-width:1450px}h1{letter-spacing:-1px}div[data-testid='stMetric']{border:1px solid #a0a0a044;border-radius:12px;padding:12px}</style>""",unsafe_allow_html=True)
@@ -24,8 +25,8 @@ def money(v):
     return f"{n:,.2f}" if n is not None else "N/A"
 
 @st.cache_data(ttl=900,show_spinner=False)
-def prices(symbol):
-    data=yf.download(symbol,period="2y",interval="1d",auto_adjust=True,progress=False,threads=False,multi_level_index=False)
+def prices(symbol, period="2y"):
+    data=yf.download(symbol,period=period,interval="1d",auto_adjust=True,progress=False,threads=False,multi_level_index=False)
     if data is None or data.empty: raise ValueError("No price history returned")
     if isinstance(data.columns,pd.MultiIndex): data.columns=data.columns.get_level_values(0)
     cols=["Open","High","Low","Close","Volume"]
@@ -128,7 +129,7 @@ if not rows: st.error("No market data available. Try refreshing later."); st.sto
 ranked=sorted(rows,key=lambda r:r["Score /100"] if r["Score /100"] is not None else -1,reverse=True)
 c1,c2,c3,c4=st.columns(4)
 c1.metric("Tracked",len(rows)); c2.metric("Top research score",f"{ranked[0]['Score /100']}/100" if ranked[0]['Score /100'] is not None else "N/A"); c3.metric("Positive today",sum((r["1D %"] or 0)>0 for r in rows)); c4.metric("Data errors",len(errors))
-tab1,tab2,tab3=st.tabs(["📊 Growth Screener","📈 Stock Analysis","ℹ️ Scoring Method"])
+tab1,tab2,tab3,tab4=st.tabs(["📊 Growth Screener","📈 Stock Analysis","🧪 Backtest","ℹ️ Scoring Method"])
 with tab1:
     st.subheader("Ranked watchlist")
     st.caption("Scores across stocks and QQQ are not directly comparable: ETFs use technical inputs only. CAD and USD prices are not converted.")
@@ -168,6 +169,41 @@ with tab2:
     breakdown=pd.DataFrame([{"Component":k,"Points":round(v[0],1) if v else None,"Max":v[1] if v else None,"Status":"Available" if v else "Unavailable"} for k,v in r["parts"].items()])
     st.dataframe(breakdown,hide_index=True,width="stretch")
 with tab3:
+    st.subheader("Technical strategy backtest")
+    st.caption("Historical technical rules only. Does NOT backtest Growth Scores or use today's fundamentals in the past.")
+    bc1,bc2,bc3=st.columns(3)
+    with bc1: bt_symbol=st.selectbox("Backtest ticker",symbols,key="bt_ticker")
+    with bc2: bt_years=st.selectbox("Years",[1,3,5],index=2)
+    with bc3: bt_cost=st.number_input("Costs per trade side (basis points)",min_value=0,max_value=500,value=10,step=5)
+    bt_capital=st.number_input("Starting capital (local ticker currency)",min_value=100.0,max_value=10000000.0,value=10000.0,step=1000.0)
+    st.markdown("**Rules:** Buy next open after a close in the prior 120-day Fibonacci 38.2%-61.8% zone, with SMA50 > SMA200 and bullish PSAR. Sell next open after PSAR turns bearish or close falls below PSAR. Fully invested or cash, no shorting. Fractional shares; costs on both sides.")
+    if st.button("Run backtest",type="primary"):
+        try:
+            # Include additional history for 200-day and 120-day indicator warmup.
+            history=prices(bt_symbol,"10y" if bt_years==5 else "5y")
+            result=simulate(history,parabolic_sar,initial=bt_capital,cost_bps=bt_cost,years=bt_years)
+            st.session_state["bt_result"]=result
+            st.session_state["bt_label"]=bt_symbol
+        except Exception as exc:
+            st.error(f"Backtest unavailable: {exc}")
+            st.session_state.pop("bt_result",None)
+    if "bt_result" in st.session_state:
+        res=st.session_state["bt_result"]
+        st.caption(f"{st.session_state['bt_label']} | {res['start'].date()} to {res['end'].date()} | Buy & Hold is the SAME ticker, not QQQ")
+        a,b,c=st.columns(3)
+        a.metric("Strategy return",f"{res['strategy']['Return %']:+.2f}%")
+        b.metric("Buy & Hold return",f"{res['benchmark']['Return %']:+.2f}%")
+        c.metric("Strategy max drawdown",f"{res['strategy']['Max drawdown %']:.2f}%")
+        st.line_chart(res["equity"],width="stretch")
+        st.dataframe(pd.DataFrame([{"Method":"Strategy",**res["strategy"]},{"Method":"Buy & Hold",**res["benchmark"]}]),hide_index=True,width="stretch")
+        st.write(f"Closed trades: {len(res['trades'])} | Open position at end: {'Yes' if res['open_position'] else 'No'}")
+        if not res["trades"].empty:
+            st.dataframe(res["trades"],hide_index=True,width="stretch")
+            st.download_button("Download trades",res["trades"].to_csv(index=False),"backtest_trades.csv","text/csv")
+        st.download_button("Download equity curve",res["equity"].to_csv(),"backtest_equity.csv","text/csv")
+    st.warning("Research simulation only. Uses adjusted OHLC for simplified next-open fills, not real executable historical quotes. Ignores taxes, spreads beyond selected costs, currency conversion, market impact and delisted stocks. Buy & Hold comparison assumes initial purchase at the first simulated open without costs. Test out of sample before drawing conclusions.")
+
+with tab4:
     st.markdown("""**Experimental scoring rules** (not backtested): revenue growth 20, earnings growth 20, profit margin 15, valuation 15, price trend 10, RSI 10, Fibonacci proximity 10. Positive growth is rewarded up to 15%; profitability up to 15%; valuation uses forward or trailing P/E. ETF QQQ is evaluated only on trend, RSI and Fibonacci (30 possible points). Missing metrics are excluded from the denominator and shown as coverage. Lower coverage means less confidence.
 
 **Fibonacci extensions:** 1.272 = swing high + 0.272 × (high − low); 1.618 = swing high + 0.618 × (high − low). These are upside reference levels, not guaranteed sell prices.
