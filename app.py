@@ -84,7 +84,7 @@ def indicators(df):
 
 def fib_levels(d):
     recent=d.tail(120); hi=float(recent["High"].max()); lo=float(recent["Low"].min())
-    return {"23.6%":hi-.236*(hi-lo),"38.2%":hi-.382*(hi-lo),"50%":hi-.5*(hi-lo),"61.8%":hi-.618*(hi-lo)}
+    return {"23.6%":hi-.236*(hi-lo),"38.2%":hi-.382*(hi-lo),"50%":hi-.5*(hi-lo),"61.8%":hi-.618*(hi-lo),"1.272 extension":hi+.272*(hi-lo),"1.618 extension":hi+.618*(hi-lo)}
 
 def evaluate(symbol,d,info):
     last=d.iloc[-1]; close=float(last["Close"]); prev=float(d["Close"].iloc[-2]); rsi=number(last["RSI"])
@@ -104,7 +104,7 @@ def evaluate(symbol,d,info):
     available=[v for v in parts.values() if v is not None]
     earned=sum(v[0] for v in available); possible=sum(v[1] for v in available)
     score=round(earned/possible*100) if possible else None
-    return {"Ticker":symbol,"Type":"ETF" if is_etf else "Stock","Currency":info.get("currency") or ("CAD" if symbol.endswith(".TO") else "USD"),"Price":round(close,2),"1D %":round((close/prev-1)*100,2) if prev else None,"Score /100":score,"Coverage %":round(possible/(30 if is_etf else 100)*100),"RSI":round(rsi,1) if rsi is not None else None,"Revenue growth":percent(info.get("revenueGrowth")) if not is_etf else "ETF","Earnings growth":percent(info.get("earningsGrowth")) if not is_etf else "ETF","SMA50":sma50,"SMA200":sma200,"Fib buy 38.2":round(levels["38.2%"],2),"Fib buy 50":round(levels["50%"],2),"Fib buy 61.8":round(levels["61.8%"],2),"PSAR sell level":round(float(last["PSAR"]),2) if bool(last["PSAR_bullish"]) else None,"PSAR status":"Bullish / trailing stop" if bool(last["PSAR_bullish"]) else "Bearish / no long stop","parts":parts,"fib":levels}
+    return {"Ticker":symbol,"Type":"ETF" if is_etf else "Stock","Currency":info.get("currency") or ("CAD" if symbol.endswith(".TO") else "USD"),"Price":round(close,2),"1D %":round((close/prev-1)*100,2) if prev else None,"Score /100":score,"Coverage %":round(possible/(30 if is_etf else 100)*100),"RSI":round(rsi,1) if rsi is not None else None,"Revenue growth":percent(info.get("revenueGrowth")) if not is_etf else "ETF","Earnings growth":percent(info.get("earningsGrowth")) if not is_etf else "ETF","SMA50":sma50,"SMA200":sma200,"Fib buy 38.2":round(levels["38.2%"],2),"Fib buy 50":round(levels["50%"],2),"Fib buy 61.8":round(levels["61.8%"],2),"Target 1 (1.272)":round(levels["1.272 extension"],2),"Target 2 (1.618)":round(levels["1.618 extension"],2),"PSAR sell level":round(float(last["PSAR"]),2) if bool(last["PSAR_bullish"]) else None,"PSAR status":"Bullish / trailing stop" if bool(last["PSAR_bullish"]) else "Bearish / no long stop","parts":parts,"fib":levels}
 
 st.title("Growth Radar  |  Investing Dashboard")
 st.caption("Research watchlist • End-of-day / delayed Yahoo Finance data • Scores are experimental, not trade recommendations")
@@ -132,7 +132,7 @@ tab1,tab2,tab3=st.tabs(["📊 Growth Screener","📈 Stock Analysis","ℹ️ Sco
 with tab1:
     st.subheader("Ranked watchlist")
     st.caption("Scores across stocks and QQQ are not directly comparable: ETFs use technical inputs only. CAD and USD prices are not converted.")
-    table=pd.DataFrame([{k:v for k,v in r.items() if k in ["Ticker","Type","Currency","Price","1D %","Score /100","Coverage %","RSI","Revenue growth","Earnings growth","Fib buy 38.2","Fib buy 50","Fib buy 61.8","PSAR sell level","PSAR status"]} for r in ranked])
+    table=pd.DataFrame([{k:v for k,v in r.items() if k in ["Ticker","Price","1D %","Score /100","Coverage %","RSI","Revenue growth","Earnings growth","Fib buy 38.2","Fib buy 50","Fib buy 61.8","Target 1 (1.272)","Target 2 (1.618)","PSAR sell level","PSAR status"]} for r in ranked])
     st.dataframe(table,hide_index=True,width="stretch")
     st.download_button("Download screener CSV",table.to_csv(index=False),"growth_screener.csv","text/csv")
 with tab2:
@@ -142,19 +142,24 @@ with tab2:
     b.metric("Growth score",f"{r['Score /100']}/100" if r["Score /100"] is not None else "N/A")
     c.metric("RSI (14)",r["RSI"] if r["RSI"] is not None else "N/A")
     dcol.metric("Data coverage",f"{r['Coverage %']}%")
-    st.subheader("Fibonacci buy levels and Parabolic SAR")
+    st.subheader("Fibonacci buy levels, upside targets and Parabolic SAR")
     buy1,buy2,buy3,sell=st.columns(4)
     buy1.metric("Fib 38.2% buy watch",money(r["Fib buy 38.2"]))
     buy2.metric("Fib 50% buy watch",money(r["Fib buy 50"]))
     buy3.metric("Fib 61.8% buy watch",money(r["Fib buy 61.8"]))
     sell.metric("Parabolic SAR trailing sell",money(r["PSAR sell level"]))
-    st.caption(f"PSAR: {r['PSAR status']}. Fib levels use the last 120 trading bars' high and low. Prices are in {r['Currency']}. When PSAR is bearish, the long-position trailing sell level is N/A.")
+    t1,t2=st.columns(2)
+    t1.metric("Upside Target 1 · Fib 1.272",money(r["Target 1 (1.272)"]))
+    t2.metric("Upside Target 2 · Fib 1.618",money(r["Target 2 (1.618)"]))
+    st.caption(f"PSAR: {r['PSAR status']}. Fibonacci levels use the last 120 trading bars' high and low. Prices are in {r['Currency']}. Targets are hypothetical, not price forecasts. When PSAR is bearish, the long-position trailing sell level is N/A.")
     fig=make_subplots(rows=2,cols=1,shared_xaxes=True,row_heights=[.75,.25],vertical_spacing=.06)
     fig.add_trace(go.Candlestick(x=d.index,open=d["Open"],high=d["High"],low=d["Low"],close=d["Close"],name="Price"),row=1,col=1)
     for key,color in [("SMA50","#3b82f6"),("SMA200","#d97706")]: fig.add_trace(go.Scatter(x=d.index,y=d[key],name=key,line=dict(color=color,width=2)),row=1,col=1)
     fig.add_trace(go.Scatter(x=d.index,y=d["PSAR"].where(d["PSAR_bullish"]),name="PSAR bullish stop",mode="markers",marker=dict(color="#e11d48",size=4)),row=1,col=1)
     fig.add_trace(go.Scatter(x=d.index,y=d["PSAR"].where(~d["PSAR_bullish"]),name="PSAR bearish",mode="markers",marker=dict(color="#9333ea",size=4)),row=1,col=1)
-    for name,level in r["fib"].items(): fig.add_hline(y=level,line_dash="dot",line_color="#999999",opacity=.35,annotation_text=name,row=1,col=1)
+    for name,level in r["fib"].items():
+        is_target="extension" in name
+        fig.add_hline(y=level,line_dash="dash" if is_target else "dot",line_color="#16a34a" if is_target else "#999999",opacity=.65 if is_target else .35,annotation_text=name,row=1,col=1)
     fig.add_trace(go.Scatter(x=d.index,y=d["RSI"],name="RSI",line=dict(color="#16a34a")),row=2,col=1)
     fig.add_hline(y=70,line_dash="dash",line_color="#dc2626",row=2,col=1);fig.add_hline(y=30,line_dash="dash",line_color="#16a34a",row=2,col=1)
     fig.update_layout(height=600,xaxis_rangeslider_visible=False,margin=dict(l=10,r=10,t=25,b=10))
@@ -164,6 +169,8 @@ with tab2:
     st.dataframe(breakdown,hide_index=True,width="stretch")
 with tab3:
     st.markdown("""**Experimental scoring rules** (not backtested): revenue growth 20, earnings growth 20, profit margin 15, valuation 15, price trend 10, RSI 10, Fibonacci proximity 10. Positive growth is rewarded up to 15%; profitability up to 15%; valuation uses forward or trailing P/E. ETF QQQ is evaluated only on trend, RSI and Fibonacci (30 possible points). Missing metrics are excluded from the denominator and shown as coverage. Lower coverage means less confidence.
+
+**Fibonacci extensions:** 1.272 = swing high + 0.272 × (high − low); 1.618 = swing high + 0.618 × (high − low). These are upside reference levels, not guaranteed sell prices.
 
 **Fibonacci buy watches and Parabolic SAR:** The three retracement levels are potential pullback areas, not orders. The PSAR sell level is displayed only in an uptrend and is based on completed daily bars. PSAR is not a parabolic price target, can flip quickly, and does not account for gaps or slippage.
 
